@@ -27,6 +27,7 @@ before(async () => {
             return stream;
           };
           const message = { threadId: "t", id: "t:user-seed:1", role: "user", initiator: "user" };
+          const otherFiles = composer.attachments ?? [];
           const sdk = {
             system: { transcribeVoice: async ({file}) => {
               window.sound = file;
@@ -34,8 +35,10 @@ before(async () => {
             } },
             threads: {
               get: async () => ({ projectId: "p" }),
-              conversationOutline: async () => ({ items: [{ ...message, attachmentSummary: { fileCount: 1 } }] }),
-              message: async () => ({ message: { ...message, attachments: { localFileDetails: [saved] } }, after: [] }),
+              conversationOutline: async () => ({ items: [{ ...message, attachmentSummary: { fileCount: 1 + otherFiles.length } }] }),
+              message: async () => ({ message: { ...message, attachments: {
+                localFileDetails: [saved, ...otherFiles], localFiles: 1 + otherFiles.length, localImages: 0, webImages: 0,
+              } }, after: [] }),
             },
             projects: { attachments: {
               upload: async ({clientFile, projectId}) => {
@@ -49,7 +52,22 @@ before(async () => {
           window.slot = renderSlot(popup, {}, { sdk, composer: {scope: {kind:"thread", threadId:"t"}, ...composer} });
           window.showSent = () => {
             slot.lifecycle.unmount();
+            const row = document.createElement("section");
+            row.dataset.timelineRowId = message.id;
+            row.innerHTML = '<div data-message-column><div><div>Steer</div><div>' +
+              '<div><p></p><button><video></video></button></div>' +
+              '<div><span data-message-action-metadata>14:43</span><button style="opacity:0">Действия</button></div>' +
+              '</div></div></div>';
+            row.querySelector("p").textContent = text;
+            row.querySelector("button").ariaLabel = saved.name;
+            for (const file of otherFiles) {
+              const button = document.createElement("button");
+              button.textContent = file.name;
+              row.querySelector("button").after(button);
+            }
+            document.body.append(row);
             window.slot = renderSlot(app.messageMetadata[0], {message}, {sdk});
+            row.prepend(slot.container);
           };
         };
       `,
@@ -145,8 +163,17 @@ test("Запись с камеры, просмотр, отправка и пов
   await page.waitForFunction(() => slot.inspection.composer.submits.length === 1);
   assert.deepEqual(await page.evaluate(() => [movie.type, sound.type, sound.size > 0]), ["video/webm", "audio/webm", true]);
   await page.evaluate(() => showSent());
+  const native = page.locator("[data-message-column]");
+  await native.locator("video").waitFor({state: "hidden"});
+  assert.equal(await native.innerText(), "Действия");
+  assert.equal(await native.getByText("Действия").evaluate(b => getComputedStyle(b).opacity), "1");
   await page.getByLabel("Смотреть кружочек").click();
-  await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0);
+  await page.waitForFunction(() => document.querySelector(".vn-player video")?.currentTime > 0);
+  await page.locator(".vn-player video").dispatchEvent("error");
+  await native.locator("video").waitFor();
+  await native.getByText("Покажи документ").waitFor();
+  await native.getByText("Steer").waitFor();
+  assert.equal(await native.getByText("Действия").evaluate(b => getComputedStyle(b).opacity), "0");
 });
 
 test("Новый тред сохраняет текст и вложения черновика", async t => {
@@ -161,6 +188,13 @@ test("Новый тред сохраняет текст и вложения че
   assert.equal(result.text, "Уже написано\n\nПокажи документ");
   assert.deepEqual(result.attachments[0], existing);
   assert.equal(result.attachments[1].sourceProjectId, "new");
+  await page.evaluate(() => showSent());
+  const native = page.locator("[data-message-column]");
+  await native.locator("video").waitFor({state: "hidden"});
+  await native.getByText("Покажи документ").waitFor();
+  await native.getByRole("button", {name: "order.xml"}).waitFor();
+  await page.evaluate(() => slot.lifecycle.unmount());
+  await native.locator("video").waitFor();
 });
 
 test("После пустой расшифровки можно добавить видео без текста", async t => {

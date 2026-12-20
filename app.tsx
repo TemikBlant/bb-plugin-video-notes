@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   definePluginApp, UrlLink, useComposer, useSdk,
   type ExperimentalMessageMetadataProps,
@@ -22,10 +22,14 @@ function time(seconds: number) {
   return `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
 }
 
-function Player({ file }: { file: Blob }) {
+function Player({ file, onReady }: { file: File; onReady?: (ready: boolean) => void }) {
   const player = useRef<HTMLVideoElement>(null);
   const [playing, setPlaying] = useState(false);
   const [failed, setFailed] = useState(false);
+  function fail() {
+    setFailed(true);
+    onReady?.(false);
+  }
   useEffect(() => {
     const video = player.current!;
     const url = URL.createObjectURL(file);
@@ -39,11 +43,12 @@ function Player({ file }: { file: Blob }) {
   return <button type="button" className="vn-player" disabled={failed}
     aria-label={playing ? "Пауза" : "Смотреть кружочек"} onClick={() => {
       const video = player.current!;
-      if (video.paused) void video.play().catch(() => setFailed(true));
+      if (video.paused) void video.play().catch(fail);
       else video.pause();
     }}>
     <video ref={player} playsInline preload="auto" onPlay={() => setPlaying(true)}
-      onPause={() => setPlaying(false)} onError={() => setFailed(true)} />
+      onLoadedData={() => onReady?.(true)} onPause={() => setPlaying(false)}
+      onError={fail} />
     {failed ? <span>Не удалось открыть видео</span> :
       <span className={playing ? "vn-pause" : ""}><Icon name={playing ? "Pause" : "Play"} aria-hidden /></span>}
   </button>;
@@ -207,10 +212,14 @@ const outlines = new Map<string, ReturnType<Sdk["threads"]["conversationOutline"
 
 function MessageCircles({ message }: ExperimentalMessageMetadataProps) {
   const sdk = useSdk();
-  const [clips, setClips] = useState<Blob[]>([]);
+  const container = useRef<HTMLDivElement>(null);
+  const [clips, setClips] = useState<File[]>([]);
+  const [attachmentCount, setAttachmentCount] = useState(0);
+  const [ready, setReady] = useState(() => new Set<File>());
   const { threadId, id, role } = message;
   useEffect(() => {
     setClips([]);
+    setReady(current => current.size ? new Set() : current);
     // В bb 0.50 слот передаёт только id сообщения. Номер для threads.message есть в id строки user-seed.
     const seed = /:user-seed:(\d+)(?:-(\d+))?$/.exec(id);
     if (role !== "user" || !seed) return;
@@ -227,14 +236,17 @@ function MessageCircles({ message }: ExperimentalMessageMetadataProps) {
       if (signal.aborted || !item?.attachmentSummary?.fileCount) return;
       const result = await sdk.threads.message({ threadId, seq, after, signal });
       const row = [result.message, ...result.after].find(entry => entry.id === id);
-      const files = row?.attachments?.localFileDetails.filter(file =>
+      const attachments = row?.attachments;
+      if (!attachments) return;
+      const files = attachments.localFileDetails.filter(file =>
         /^bb-circle-\d+\.(webm|mp4)$/.test(file.name) && (file.sizeBytes ?? 0) <= 35 * 1024 * 1024);
-      if (!files?.length) return;
+      if (!files.length) return;
+      setAttachmentCount(attachments.localFiles + attachments.localImages + attachments.webImages);
       const { projectId } = await sdk.threads.get({ threadId, signal });
       for (const { path, name } of files) {
         const { bytes } = await sdk.projects.attachments.read({ projectId, path, signal });
         if (signal.aborted) return;
-        const file = new Blob([new Uint8Array(bytes)], { type: name.endsWith(".mp4") ? "video/mp4" : "video/webm" });
+        const file = new File([new Uint8Array(bytes)], name, { type: name.endsWith(".mp4") ? "video/mp4" : "video/webm" });
         setClips(prev => [...prev, file]);
       }
     }
@@ -243,7 +255,45 @@ function MessageCircles({ message }: ExperimentalMessageMetadataProps) {
     });
     return () => controller.abort();
   }, [sdk, threadId, id, role]);
-  return clips.length ? <div className="vn-messages">{clips.map((file, i) => <Player key={i} file={file} />)}</div> : null;
+
+  useLayoutEffect(() => {
+    // В bb 0.50 плагин может добавить плеер над сообщением, но не заменить штатное превью.
+    if (!ready.size) return;
+    const row = container.current?.closest("[data-timeline-row-id]");
+    if (!row) return;
+    const names = new Set([...ready].map(file => file.name));
+    const previews = Array.from(row.querySelectorAll<HTMLButtonElement>("[data-message-column] button[aria-label]"))
+      .filter(button => names.has(button.ariaLabel ?? "") && button.querySelector("video"));
+    if (!previews.length) return;
+    const bubble = previews[0].closest<HTMLElement>("[data-message-column] > div > div > div:first-child");
+    const actions = bubble?.nextElementSibling;
+    const group = bubble?.parentElement;
+    const restore: (() => void)[] = [];
+    function style(element: Element | null, property: "display" | "width" | "opacity", value: string) {
+      if (!(element instanceof HTMLElement)) return;
+      const previous = element.style[property];
+      element.style[property] = value;
+      restore.push(() => { element.style[property] = previous; });
+    }
+    if (ready.size === attachmentCount && bubble && group && actions?.querySelector("button")) {
+      style(bubble, "display", "none");
+      style(group.previousElementSibling, "display", "none");
+      style(group, "width", "min(172px, 42vw)");
+      style(actions.querySelector("[data-message-action-metadata]"), "display", "none");
+      actions.querySelectorAll("button").forEach(button => style(button, "opacity", "1"));
+    } else {
+      for (const preview of previews) style(preview, "display", "none");
+    }
+    return () => restore.forEach(undo => undo());
+  }, [ready, attachmentCount]);
+  return clips.length ? <div className="vn-messages" ref={container}>
+    {clips.map(file => <Player key={file.name} file={file} onReady={loaded => setReady(current => {
+      const next = new Set(current);
+      if (loaded) next.add(file);
+      else next.delete(file);
+      return next;
+    })} />)}
+  </div> : null;
 }
 
 export default definePluginApp(app => {
