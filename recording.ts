@@ -37,7 +37,7 @@ function openMacCamera(context: CanvasRenderingContext2D, signal: AbortSignal, o
     timeout: "Не дождались ответа от камеры. Попробуйте ещё раз.",
   };
   return new Promise<void>((resolve, reject) => {
-    const url = new URL("/api/v1/plugins/video-notes/http/camera", location.origin);
+    const url = new URL("/api/v1/plugins/video-circles/http/camera", location.origin);
     url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
     const socket = new WebSocket(url);
     signal.addEventListener("abort", () => socket.close(), { once: true });

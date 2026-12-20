@@ -14,7 +14,7 @@ function CameraButton() {
   const composer = useComposer();
   return <button type="button" className="vn-camera" title={title} aria-label={title}
     disabled={composer.isSubmitting} onClick={() => composer.experimental_openPopup(popup)}>
-    <Icon name="video-notes/camera" aria-hidden />
+    <Icon name="video-circles/camera" aria-hidden />
   </button>;
 }
 

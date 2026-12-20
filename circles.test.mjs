@@ -225,7 +225,7 @@ test("Если камеру заблокировали, можно открыт�
 
 test("В IDE на Mac плагин берёт звук у bb, а кадры у приложения камеры", async t => {
   const page = await record(t, { desktop: true });
-  assert.equal(await page.evaluate(() => cameraPath), "/api/v1/plugins/video-notes/http/camera");
+  assert.equal(await page.evaluate(() => cameraPath), "/api/v1/plugins/video-circles/http/camera");
   assert.deepEqual(await page.evaluate(() => tracks.map(track => track.kind)), ["audio"]);
   await page.getByText("Остановить").click();
   await page.waitForFunction(() => window.disconnected && document.querySelector("video")?.readyState >= 2);
